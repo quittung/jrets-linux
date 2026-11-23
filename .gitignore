@@ -1,0 +1,6 @@
+out/
+third_party/
+test/runs/
+test/local/
+__pycache__/
+*.pyc

@@ -1,0 +1,20 @@
+LIBRARY TrainSimMovieMF.dll
+EXPORTS
+    AllocateSampleMediaSession @1
+    CreateMediaSession @2
+    DebugGetKeyFrameVec @3
+    DebugSampleKeyFrameNoMediaSession @4
+    GetCurKeyFrame @5
+    GetFramerate @6
+    GetKeyFrameInterval @7
+    GetStatusString @8
+    GetTotalFrameNo @9
+    InitializeCom @10
+    InitializeMF @11
+    JumpMediaSession @12
+    LoadMovieMediaSession @13
+    SetSRV @14
+    ShutdownMF @15
+    UninitializeCom @16
+    UninitializeMF @17
+    UpdateSamplePoolMediaSession @18
