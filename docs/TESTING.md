@@ -70,6 +70,7 @@ All on game build 26725264, November 2026.
 | Valve Proton 10.0-4b, Proton Hotfix (Wine 11.0), Proton Experimental (11.0), GE-Proton11-12 | one automated Hachikō drive each, 2026-11-23 | route video on screen, 0 missing frames in about 3,500 draws each |
 | GE-Proton10-30 | development build, many automated drives | same |
 | A longer drive | by hand, Tōkaidō line, 10 min, Proton Experimental, 2026-11-23 | 0 missing frames in 36,348 draws, fine by eye |
+| Long drives | by hand, Tōkaidō line Tokyo–Atami and back, 19 + 41 min, Proton Experimental, 2026-11-23 | Tokyo–Atami: 0 missing frames in 65,533 draws. Atami–Tokyo: one short stutter near the end, 46 missing frames in 141,577 draws; this file has twice the keyframe interval of the others tested, and the decoder's cache is too small for it (not yet fixed) |
 | Other play | by hand, 2026-11-22: all owned lines, a second route in one session, station changes, reversing, 50 % overspeed | worked, except choppy video in reverse; the cause was addressed afterwards and checked offline (4 of 300 frames late at the turn-around, 299 before), not yet re-checked by hand |
 | Proton 9.0 | one start, 2026-11-23 | the game hangs at start-up; unsupported |
 | Intel integrated graphics (laptop, 16 GB) | by hand, 2026-11-23 | mod works; the game needs extra swap and runs at about 28 frames/s, too slow to play |
