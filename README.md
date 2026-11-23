@@ -17,7 +17,7 @@ It is one file, a replacement for the game's video DLL, put in place by a
 small install script. Nothing is installed outside the game folder, and Proton
 itself is not changed.
 
-## Unofficial, and what is in it
+## Disclaimer
 
 This project is not affiliated with, endorsed by or supported by East Japan
 Railway Company, Ongakukan or anyone else involved in the game. Do not ask
