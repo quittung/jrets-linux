@@ -45,11 +45,16 @@ fail=0
 check() { grep -qE "$1" "$log" || { echo "FAIL: $2"; fail=1; }; }
 check '^OK: decrypted MP4 header'                 "the route file was not decrypted"
 check '^OK: crash survived'                       "a crash inside the game's DLL was not survived"
-# Both paced runs start right after a jump, before the window of decoded
-# frames has filled, so a handful of late frames at the start is expected
-# (5 or 6 forwards, 4 or 5 backwards on the development machine).
+# The paced runs start right after a jump, before the window of decoded
+# frames has filled, so a few late frames at the start are accepted (on the
+# development machine, 2026-11-24: 0 forwards, 0 to 5 backwards, 1 or 2
+# missing while creeping).
 check '^paced playback of 600 frames: [0-9] not ready' "more than 9 frames were late in forward playback"
 check '^paced reverse of 300 frames: [0-9] not ready' "more than 9 frames were late in reverse playback"
+check '^creeping with slips: [0-9] of 600'         "more than 9 draws missed a frame while creeping"
+# Standing with the position flickering must not turn the window round.
+check '^standing with flicker: 0 of 300 draws missing a frame; seeks=[0-2]$' \
+                                                  "standing with a flickering position missed frames or kept seeking"
 grep -q '^FAIL' "$log" && fail=1
 [[ $fail == 0 ]] && echo PASS || echo FAIL
 exit $fail

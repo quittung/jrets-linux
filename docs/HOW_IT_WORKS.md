@@ -57,7 +57,7 @@ game is heading.
 | File | What it does |
 |---|---|
 | `src/dll.c` | The exported functions. `UpdateSamplePoolMediaSession` moves the decoder's target; `SetSRV` uploads the two frames into textures on the game's device and binds them |
-| `src/decoder.c` | FFmpeg (MP4 reader and H.264 decoder only) on a background thread. Keeps a window of decoded frames around the game's position: 48 ahead in the direction of travel, 8 behind. Seeks only when a needed frame is behind the decoder or far ahead |
+| `src/decoder.c` | FFmpeg (MP4 reader and H.264 decoder only) on a background thread. Keeps a window of decoded frames around the game's position: 48 ahead in the direction of travel, 8 behind. The direction turns only after the position has gone 4 frames back, so a standing train whose position flickers by a frame does not turn the window round. Seeks only when a needed frame is behind the decoder or far ahead. The cache holds the window plus the file's longest keyframe gap, so a seek backwards does not overwrite the frames on screen |
 | `src/orig_stream.c` | Loads the game's original DLL, builds its decrypting stream object, reads through it in 256 KiB chunks |
 | `src/startup.c` | The three start-up fixes |
 | `src/log.c` | The log |
@@ -66,7 +66,9 @@ game is heading.
 Measured on the development machine (2026-11-22/23): a route opens in about
 80 ms, decoding runs at 800 to 1,000 frames per second while busy on 12
 threads (about 100 on one) against a peak demand of about 140, and the frame
-cache is about 300 MB.
+cache is about 300 MB (96 frames) for files with a keyframe every 30 frames
+and about 380 MB (123 frames) for the Tōkaidō Atami–Tokyo file, which has
+one every 59 (2026-11-24).
 
 ## Borrowing the decryption
 
@@ -156,7 +158,7 @@ the last five kept. Times are seconds since the game process started.
            game exe e3ec3caa9c29, original DLL 97cb48941f31 (known)
     35.10  start-up fixes: white-screen fix on, intro fix applied, loading panel on
     35.10  initial load took 34.1 s (last time 33.9 s)
-    73.23  route 318_hachiko_..._enc.mp4: 1920x1080, 59.94 frames/s, 44673 frames
+    73.23  route 318_hachiko_..._enc.mp4: 1920x1080, 59.94 frames/s, 44673 frames, keyframes up to 30 apart, cache 96 frames
     73.60  route video on screen
    138.24  route closed: 3726 draws in 65 s, 0 missing frames (longest run 0 draws), smallest forward lead 44 frames, 1 seeks, 2005 frames decoded at 1.1 ms each (895 frames/s while busy)
    138.34  DLL keeping: 2033 unloads deferred, 3 released on a name clash, 82 released after idling, 2 still kept; at most 35 DLLs kept at once (1274 MB of address space)

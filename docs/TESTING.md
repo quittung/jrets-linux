@@ -14,7 +14,9 @@ reads one route file through the game's DLL, checks that an MP4 header comes
 out, forces a crash inside the game's DLL and checks it is survived, decodes
 frames after far jumps, and plays 600 frames forwards and 300 backwards at the
 game's pace (up to 9 late frames each are accepted: both runs start right
-after a jump). About 30 s. It finds a Proton's Wine and the game by itself;
+after a jump). Then it creeps forwards with a slip back now and then, and
+stands with the position flickering between two frames, as a train does at a
+platform; standing must miss no frame and cause at most 2 seeks. About 40 s. It finds a Proton's Wine and the game by itself;
 `WINE`, `GAME_DIR` and `MOVIE` override. Output goes to `test/runs/offline/`.
 
 ## Live drive test
@@ -22,7 +24,17 @@ after a jump). About 30 s. It finds a Proton's Wine and the game by itself;
 ```bash
 test/drive_test.py              # Hachikō line, 30 s of driving, about 2.5 min in all
 test/drive_test.py --roll 300   # a longer drive
+# Tōkaidō line, the Atami–Tokyo schedule 1560E (number 8 in the list) from
+# Shinagawa (18 stations along), braking to a stop every 90 s, verbose log
+test/drive_test.py --line tokaido --route-match atami_tokyo --schedule 8 --station 18 \
+    --roll 600 --stop-every 90 --verbose
 ```
+
+`--schedule` and `--station` count key presses on the game's settings
+screen: the schedule's place in the line's list (0 = first) and the departure
+station's place along the line from the schedule's first. They depend on
+which lines you own and on the game version; check the screenshots
+`3a-schedule.png` and `3b-station.png` in the run folder.
 
 Starts the game through Steam, waits for the start-up load, skips the intro,
 opens the line list, selects the line, starts it, waits for departure time,
@@ -70,7 +82,8 @@ All on game build 26725264, November 2026.
 | Valve Proton 10.0-4b, Proton Hotfix (Wine 11.0), Proton Experimental (11.0), GE-Proton11-12 | one automated Hachikō drive each, 2026-11-23 | route video on screen, 0 missing frames in about 3,500 draws each |
 | GE-Proton10-30 | development build, many automated drives | same |
 | A longer drive | by hand, Tōkaidō line, 10 min, Proton Experimental, 2026-11-23 | 0 missing frames in 36,348 draws, fine by eye |
-| Long drives | by hand, Tōkaidō line Tokyo–Atami and back, 19 + 41 min, Proton Experimental, 2026-11-23 | Tokyo–Atami: 0 missing frames in 65,533 draws. Atami–Tokyo: one short stutter near the end, 46 missing frames in 141,577 draws; this file has twice the keyframe interval of the others tested, and the decoder's cache is too small for it (not yet fixed) |
+| Long drives | by hand, Tōkaidō line Tokyo–Atami and back, 19 + 41 min, Proton Experimental, 2026-11-23 | Tokyo–Atami: 0 missing frames in 65,533 draws. Atami–Tokyo: one short stutter near the end, 46 missing frames in 141,577 draws and 5,790 seeks (normally a handful) |
+| Atami–Tokyo after the cache fix | 2026-11-24, offline test, and two automated drives of schedule 1560E (from Kawasaki with the old build, from Shinagawa with the new), 10 min each, braking to a stop every 60 or 90 s | Offline: the file has keyframes 59 frames apart against 30 elsewhere; creeping with slips went from 6 missed draws and 43 seeks to 2 and 0, standing with a flickering position from 17 seeks to 0. Both drives: 0 missing frames, 2 seeks. Neither drive reached the last kilometres before Tokyo (the second was stopped by the train's safety system 3.3 km before Shimbashi), so the stutter was not reproduced live and its exact cause is not confirmed |
 | Other play | by hand, 2026-11-22: all owned lines, a second route in one session, station changes, reversing, 50 % overspeed | worked, except choppy video in reverse; the cause was addressed afterwards and checked offline (4 of 300 frames late at the turn-around, 299 before), not yet re-checked by hand |
 | Proton 9.0 | one start, 2026-11-23 | the game hangs at start-up; unsupported |
 | Intel integrated graphics (laptop, 16 GB) | by hand, 2026-11-23 | mod works; the game needs extra swap and runs at about 28 frames/s, too slow to play |

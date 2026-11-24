@@ -8,15 +8,26 @@
 
 /* The window of frames kept ready around the game's position follows the
  * direction of travel: far ahead in that direction, a little the other way.
- * After a seek everything from the keyframe on is kept as well (up to one GOP
- * below the window), so the ring must hold window + one GOP. At 3.1 MB per
- * 1080p frame the ring is about 300 MB. */
+ * After a seek everything from the keyframe on is kept as well (up to one
+ * keyframe gap below the window), so the ring must hold the window plus the
+ * longest keyframe gap, or a seek backwards overwrites the frames on screen.
+ * Keyframe gaps differ between route files (30 and 59 frames seen), so the
+ * ring is sized per file. At 3.1 MB per 1080p frame, 96 frames are about
+ * 300 MB; slots are allocated when first used. */
 #define WINDOW_LEAD 48
 #define WINDOW_TRAIL 8
-#define RING 96
+#define RING_MIN 96
+#define RING_SPARE 8
+#define RING_MAX 224
 /* A needed frame this far past the decoder's position is reached faster by
  * seeking than by decoding everything in between. */
 #define SEEK_IF_AHEAD 90
+/* The direction of travel turns only once the position has gone this many
+ * frames back from the furthest point reached (or forward from the lowest).
+ * At a standstill the game's position can step back a frame and forward
+ * again; turning the window round each time throws away frames and seeks.
+ * Less than WINDOW_TRAIL, so the frames passed meanwhile are still kept. */
+#define TURN_AFTER 4
 #define IO_BUFFER (256 * 1024)
 
 struct slot { int frame; uint8_t *data; };
@@ -40,9 +51,11 @@ struct decoder
     HANDLE thread;
     int running;
     int target;
-    int direction;                /* +1 forward, -1 backward: last change of target */
+    int direction;                /* +1 forward, -1 backward, see TURN_AFTER */
+    int turn_mark;                /* furthest frame reached in the current direction */
     int next_out;                 /* frame number the decoder will produce next, -1 = must seek */
-    struct slot ring[RING];
+    struct slot *ring;
+    int ring_size;
     int n_decoded, n_seeks, n_damaged;
     LONGLONG busy_ticks;          /* time spent reading, decoding and storing frames */
     int damaged[20];              /* first damaged frame numbers */
@@ -85,14 +98,14 @@ static int64_t frame_to_pts(struct decoder *d, int frame)
 
 static struct slot *find_slot(struct decoder *d, int frame)
 {
-    struct slot *s = &d->ring[(unsigned)frame % RING];
+    struct slot *s = &d->ring[(unsigned)frame % (unsigned)d->ring_size];
     return s->frame == frame ? s : NULL;
 }
 
 /* Pack a decoded 4:2:0 picture into tight NV12. */
 static void store_frame(struct decoder *d, const AVFrame *f, int number)
 {
-    struct slot *s = &d->ring[(unsigned)number % RING];
+    struct slot *s = &d->ring[(unsigned)number % (unsigned)d->ring_size];
     int w = d->info.width, h = d->info.height, x, y;
     uint8_t *dst;
 
@@ -233,10 +246,9 @@ struct decoder *decoder_open(struct orig_stream *stream)
     struct decoder *d = calloc(1, sizeof(*d));
     const AVCodec *codec;
     AVStream *st;
-    int i, ret, first_key = -1, second_key = -1;
+    int i, ret, first_key = -1, second_key = -1, prev_key = -1, longest_gap = 1;
 
     d->stream = stream;
-    for (i = 0; i < RING; i++) d->ring[i].frame = -1;
     d->next_out = -1;
     d->direction = 1;
     d->fmt = avformat_alloc_context();
@@ -273,15 +285,32 @@ struct decoder *decoder_open(struct orig_stream *stream)
     d->info.total_frames = (int)st->nb_frames;
     d->frame_bytes = d->info.width * d->info.height * 3 / 2;
 
-    /* Keyframe spacing from the sample index: distance between the first two. */
-    for (i = 0; i < avformat_index_get_entries_count(st) && second_key < 0; i++)
+    /* Keyframe spacing from the sample index: the distance between the first
+     * two is what the game is told; the longest one sizes the ring. */
+    for (i = 0; i < avformat_index_get_entries_count(st); i++)
     {
         const AVIndexEntry *e = avformat_index_get_entry(st, i);
+        int key;
         if (!(e->flags & AVINDEX_KEYFRAME)) continue;
-        if (first_key < 0) first_key = pts_to_frame(d, e->timestamp);
-        else second_key = pts_to_frame(d, e->timestamp);
+        key = pts_to_frame(d, e->timestamp);
+        if (first_key < 0) first_key = key;
+        else if (second_key < 0) second_key = key;
+        if (prev_key >= 0 && key - prev_key > longest_gap) longest_gap = key - prev_key;
+        prev_key = key;
     }
     d->info.keyframe_interval = second_key > first_key ? second_key - first_key : 1;
+    d->info.longest_keyframe_gap = longest_gap;
+    d->ring_size = WINDOW_LEAD + WINDOW_TRAIL + longest_gap + RING_SPARE;
+    if (d->ring_size < RING_MIN) d->ring_size = RING_MIN;
+    if (d->ring_size > RING_MAX) d->ring_size = RING_MAX;
+    d->info.cache_frames = d->ring_size;
+    d->ring = calloc(d->ring_size, sizeof(*d->ring));
+    if (!d->ring)
+    {
+        snprintf(last_error, sizeof(last_error), "out of memory for the frame cache");
+        return NULL;
+    }
+    for (i = 0; i < d->ring_size; i++) d->ring[i].frame = -1;
 
     InitializeCriticalSection(&d->cs);
     InitializeConditionVariable(&d->wake);
@@ -304,7 +333,8 @@ void decoder_close(struct decoder *d)
     avcodec_free_context(&d->codec);
     avformat_close_input(&d->fmt);
     if (d->io) { av_freep(&d->io->buffer); avio_context_free(&d->io); }
-    for (i = 0; i < RING; i++) av_free(d->ring[i].data);
+    for (i = 0; i < d->ring_size; i++) av_free(d->ring[i].data);
+    free(d->ring);
     DeleteCriticalSection(&d->cs);
     free(d);
 }
@@ -316,7 +346,19 @@ void decoder_set_target(struct decoder *d, int frame)
     EnterCriticalSection(&d->cs);
     if (d->target != frame)
     {
-        d->direction = frame < d->target ? -1 : 1;
+        if (abs(frame - d->target) > WINDOW_LEAD)
+        {
+            /* A jump, not travel: the game drives on forwards from there. */
+            d->direction = 1;
+            d->turn_mark = frame;
+        }
+        else if (d->direction >= 0 ? frame > d->turn_mark : frame < d->turn_mark)
+            d->turn_mark = frame;
+        else if (d->direction >= 0 ? d->turn_mark - frame >= TURN_AFTER : frame - d->turn_mark >= TURN_AFTER)
+        {
+            d->direction = -d->direction;
+            d->turn_mark = frame;
+        }
         d->target = frame;
         WakeAllConditionVariable(&d->wake);
     }
@@ -373,7 +415,7 @@ void decoder_stats(struct decoder *d, int *decoded, int *seeks, int *lo, int *hi
 {
     int i, mn = -1, mx = -1;
     EnterCriticalSection(&d->cs);
-    for (i = 0; i < RING; i++)
+    for (i = 0; i < d->ring_size; i++)
     {
         int f = d->ring[i].frame;
         if (f < 0) continue;

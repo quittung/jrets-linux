@@ -403,8 +403,8 @@ HRESULT LoadMovieMediaSession(const WCHAR *path, UINT_PTR arg2, UINT_PTR arg3)
         return E_FAIL;
     }
     info = decoder_get_info(decoder);
-    mod_log("route %s: %dx%d, %.2f frames/s, %d frames", name,
-            info->width, info->height, info->fps, info->total_frames);
+    mod_log("route %s: %dx%d, %.2f frames/s, %d frames, keyframes up to %d apart, cache %d frames", name,
+            info->width, info->height, info->fps, info->total_frames, info->longest_keyframe_gap, info->cache_frames);
     mod_log_detail("keyframe interval %d, decrypt flag %d", info->keyframe_interval, flag);
     return S_OK;
 }

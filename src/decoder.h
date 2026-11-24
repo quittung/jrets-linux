@@ -11,7 +11,9 @@ struct decoder_info
 {
     int width, height;
     int total_frames;
-    int keyframe_interval;
+    int keyframe_interval;      /* first gap, as the game is told */
+    int longest_keyframe_gap;
+    int cache_frames;           /* frames the cache holds, sized from the longest gap */
     double fps;
 };
 
