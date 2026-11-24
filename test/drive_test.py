@@ -3,6 +3,8 @@
 
     test/drive_test.py                 # Hachikō line, 30 s of driving
     test/drive_test.py --roll 300      # a longer drive
+    test/drive_test.py --line tokaido --schedule 8 --station 17 --roll 600 --stop-every 90
+                                       # Atami-Tokyo schedule from Kawasaki, stopping now and then
 
 What it does: launches the game, waits for the start-up load, skips the intro,
 opens the line list, selects the line, starts it, waits for departure time,
@@ -44,6 +46,7 @@ import screen  # noqa: E402
 # (a two-column grid), and text the route's file name must contain.
 LINES = {
     "hachiko": {"keys": "down*7 right", "route": "hachiko"},
+    "tokaido": {"keys": "down*2", "route": "tokaido"},
 }
 ROW_PITCH = 117      # px between rows of the line list at 1920x1080
 ROWS_VISIBLE = 4
@@ -67,6 +70,8 @@ class DriveTest:
         self.log_file = (self.run_dir / "drive_test.log").open("a", buffering=1)
         self.keys = keyboard.Keyboard()
         self.template_path = HERE / "local" / f"line_{args.line}.png"
+        self.verbose_switch = self.game / "TrainSimMovieMF_mod.verbose"
+        self.made_verbose = False
 
     # ---- small helpers ----------------------------------------------------
 
@@ -287,8 +292,10 @@ class DriveTest:
         if not ok:
             return False
         self.save_shot("3-line-selected")
-        self.tap("enter")
-        self.tap("enter", after=0.0)
+        self.tap("enter", after=1.0)               # to the settings screen; the box is on START
+        if not self.choose_schedule_and_station():
+            return False
+        self.tap("enter", after=0.0)               # START
         self.log(f"waiting for the route video (up to {self.args.route_timeout:g} s)")
         deadline = time.time() + self.args.route_timeout
         while time.time() < deadline:
@@ -319,6 +326,44 @@ class DriveTest:
             self.log(f"saved the tile picture for later runs: {self.template_path}")
         return True
 
+    def step(self, spec: str, after: float = 1.0) -> None:
+        """Key presses on the settings screens; the lists animate, so wait after each."""
+        self.tap(*expand_keys(spec), gap=0.25, after=after)
+
+    def choose_schedule_and_station(self) -> bool:
+        """On the settings screen (box on START): pick the schedule by its
+        place in the list and the departure station by its place along the
+        line. Without either option the line's first schedule from its first
+        station is driven, as before."""
+        a = self.args
+        if a.schedule:
+            self.log(f"schedule: number {a.schedule} in the list (0 = first)")
+            self.step("up up enter")               # START -> departure -> schedule; open the list
+            self.step(f"down*{a.schedule}")
+            self.save_shot("3a-schedule")
+            self.step("enter")                     # back on the settings screen, box on START
+        if a.station:
+            self.log(f"departure station: {a.station} steps along the line from the schedule's first")
+            self.step("up enter")                  # START -> departure; open the station list
+            self.step(f"right*{a.station}")
+            self.save_shot("3b-station")
+            self.step("enter")
+        if a.schedule or a.station:
+            self.save_shot("3c-settings")
+        return True
+
+    def stop_and_go(self) -> None:
+        """Brake to a stand, wait, and start again: the slow running, creeping
+        and standing of a station stop, which a plain roll never produces."""
+        self.log("braking to a stop")
+        for _ in range(8):
+            self.tap("q", after=0.2)
+        time.sleep(self.args.stop_hold)
+        self.log("starting again")
+        self.tap("m")
+        for _ in range(self.args.notches):
+            self.tap("z", after=0.3)
+
     def drive(self) -> bool:
         self.log(f"waiting {self.args.departure_wait:g} s for departure time")
         time.sleep(self.args.departure_wait)
@@ -330,6 +375,7 @@ class DriveTest:
             self.tap("z", after=0.3)                # power notch up
         self.log(f"rolling for {self.args.roll:g} s")
         end = time.time() + self.args.roll
+        next_stop = time.time() + self.args.stop_every if self.args.stop_every else None
         halfway = False
         while time.time() < end:
             if common.game_pid() is None:
@@ -338,6 +384,9 @@ class DriveTest:
             if not halfway and end - time.time() < self.args.roll / 2:
                 self.save_shot("4-driving")
                 halfway = True
+            if next_stop is not None and time.time() >= next_stop:
+                self.stop_and_go()
+                next_stop = time.time() + self.args.stop_every
             time.sleep(0.5)
         return True
 
@@ -389,6 +438,10 @@ class DriveTest:
             return 2
         self.log(f"game folder: {self.game}")
         self.log(f"run folder: {self.run_dir}")
+        if self.args.verbose and not self.verbose_switch.exists():
+            self.verbose_switch.touch()
+            self.made_verbose = True
+            self.log("verbose mod log switched on for this run")
         ok = False
         try:
             if self.launch():
@@ -398,6 +451,8 @@ class DriveTest:
             if not self.args.keep_open:
                 self.quit_game()
             self.keys.close()
+            if self.made_verbose:
+                self.verbose_switch.unlink(missing_ok=True)
         if ok:
             ok = self.verdict()
         else:
@@ -412,6 +467,15 @@ def main() -> int:
     parser.add_argument("--line", default="hachiko", help="name for the line; known: " + ", ".join(LINES))
     parser.add_argument("--line-keys", help='key presses from the top of the line list, e.g. "down*7 right"')
     parser.add_argument("--route-match", help="text the route's file name must contain")
+    parser.add_argument("--schedule", type=int, default=0,
+                        help="place of the schedule in the line's schedule list, 0 = first (default)")
+    parser.add_argument("--station", type=int, default=0,
+                        help="departure station: steps along the line from the schedule's first station (default 0)")
+    parser.add_argument("--stop-every", type=float, default=0.0,
+                        help="while rolling, brake to a stop and start again every this many seconds (default: never)")
+    parser.add_argument("--stop-hold", type=float, default=8.0, help="seconds to stand at each stop (default 8)")
+    parser.add_argument("--verbose", action="store_true",
+                        help="switch on the mod's verbose log for this run (a status line every 2 s)")
     parser.add_argument("--roll", type=float, default=30.0, help="seconds to let the train roll (default 30)")
     parser.add_argument("--departure-wait", type=float, default=35.0,
                         help="seconds between route start and releasing the brake (default 35)")
