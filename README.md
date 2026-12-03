@@ -41,7 +41,8 @@ you need your own copy of the game.
 
 ## Install
 
-1. Download the latest `jrets-linux-<version>.zip` from the Releases page and
+1. Download the latest `jrets-linux-<version>.zip` from the
+   [Releases page](https://github.com/quittung/jrets-linux/releases) and
    unpack it anywhere.
 2. Close the game.
 3. In the unpacked folder, run:
@@ -119,8 +120,10 @@ Wine without Proton. Details and how to run the tests yourself:
 ./install.sh install out/TrainSimMovieMF.dll
 ```
 
-The DLLs on the Releases page are built from the tagged source by GitHub's
-build service; the workflow is in `.github/workflows/`.
+The DLLs on the
+[Releases page](https://github.com/quittung/jrets-linux/releases) are built
+from the tagged source by GitHub's build service; the workflow is in
+`.github/workflows/`.
 
 ## Licence
 
