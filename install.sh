@@ -2,6 +2,7 @@
 # Swap the game's TrainSimMovieMF.dll for the mod's, keeping the game's own as
 # TrainSimMovieMF_orig.dll in the same folder (the mod needs it there).
 #
+#   install.sh                     the same as "install"
 #   install.sh install [mod dll]   put the mod in place (default: the
 #                                  TrainSimMovieMF.dll next to this script)
 #   install.sh uninstall           put the game's DLL back and remove every
@@ -73,7 +74,7 @@ warn_unknown() {
   echo "      TrainSimMovieMF_mod.log in the game folder, and run '$0 uninstall' to go back." >&2
 }
 
-cmd="${1:-status}"
+cmd="${1:-install}"
 case "$cmd" in install|uninstall|status) ;; *) die "usage: install.sh {install [mod dll]|uninstall|status}" ;; esac
 
 GAME="$(find_game)" || die "Could not find the game folder. In Steam: right-click the game, Manage, Browse local files;
