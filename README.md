@@ -48,7 +48,7 @@ you need your own copy of the game.
 3. In the unpacked folder, run:
 
    ```bash
-   ./install.sh install
+   ./install.sh
    ```
 
 The script finds the game through Steam's library list, keeps the game's own
@@ -58,7 +58,7 @@ refuses when something is not as expected. If it cannot find the game: in
 Steam, right-click the game, Manage, Browse local files, and run
 
 ```bash
-GAME_DIR="<that folder>" ./install.sh install
+GAME_DIR="<that folder>" ./install.sh
 ```
 
 No launch options are needed. `./install.sh status` shows what is installed.
@@ -66,7 +66,7 @@ No launch options are needed. `./install.sh status` shows what is installed.
 ### After a game update
 
 A game update, or Steam's "Verify integrity of game files", puts the game's
-own DLL back, and the game is as broken as before. Run `./install.sh install`
+own DLL back, and the game is as broken as before. Run `./install.sh`
 again. The mod finds what it needs in the game's DLL by its contents, not by
 version, so small updates should keep working; if an update changes too much,
 routes will not load and the mod's log says why.
@@ -88,7 +88,7 @@ as it is; please include it.
 
 - **A route does not load** and a window says the route video could not be
   loaded: the reason is in that window and in the log. Usually the game was
-  updated; run `./install.sh install` again.
+  updated; run `./install.sh` again.
 - **The start is slow again, or the intro flickers:** the three start-up
   fixes switch themselves off when the game does not look as expected. The
   log line `start-up fixes: …` says which are on. The game is still playable.
