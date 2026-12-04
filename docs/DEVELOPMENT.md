@@ -68,7 +68,9 @@ panel gives up after 20 s instead of 300 s, to see that state.
 2. Tag: `git tag v0.1.0 && git push origin v0.1.0`.
 3. The workflow builds FFmpeg and the DLL from the tag, runs
    `scripts/package.sh`, and attaches `jrets-linux-v0.1.0.zip` and its
-   checksum to a GitHub release.
+   checksum to a GitHub release. The release text is
+   `.github/release-notes.md` (the short install steps) followed by
+   GitHub's generated changelog.
 
 The archive holds the DLL, `install.sh`, the README, `LICENSE`,
 `THIRD_PARTY.md` and FFmpeg's LGPL text.
