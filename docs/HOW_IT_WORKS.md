@@ -192,8 +192,10 @@ the last five kept. Times are seconds since the game process started.
   cannot be read, reading ahead switches itself off for the route and the
   summary line says so. Checked in the offline test with a disk made to pause
   for 1 s about every 4 s: 36 to 42 of 900 draws missed a frame without
-  reading ahead, none with it, also at double speed and in reverse. Not yet
-  driven in a live game.
+  reading ahead, none with it, also at double speed and in reverse. One
+  live drive (2026-12-05, Keihin-Tōhoku, 11 min): no missing frame, slowest
+  disk read 262 ms, longest wait for file data 17 ms; the disk did not pause
+  for a full second in that drive, so that case is shown offline only.
 - Lines starting with `problem:` report what went wrong.
 - Route file names are logged without their folder, and of the Proton path
   only the last component.
