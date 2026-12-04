@@ -160,7 +160,7 @@ the last five kept. Times are seconds since the game process started.
     35.10  initial load took 34.1 s (last time 33.9 s)
     73.23  route 318_hachiko_..._enc.mp4: 1920x1080, 59.94 frames/s, 44673 frames, keyframes up to 30 apart, cache 96 frames
     73.60  route video on screen
-   138.24  route closed: 3726 draws in 65 s, 0 missing frames (longest run 0 draws), smallest forward lead 44 frames, 1 seeks, 2005 frames decoded at 1.1 ms each (895 frames/s while busy)
+   138.24  route closed: 3726 draws in 65 s, 0 missing frames (longest run 0 draws), smallest forward lead 44 frames, 1 seeks, 2005 frames decoded at 1.1 ms each (895 frames/s while busy), slowest file read 14 ms
    138.34  DLL keeping: 2033 unloads deferred, 3 released on a name clash, 82 released after idling, 2 still kept; at most 35 DLLs kept at once (1274 MB of address space)
 ```
 
@@ -174,6 +174,15 @@ the last five kept. Times are seconds since the game process started.
   and of the original DLL. For the original it says `known` or `not the
   version the mod was developed with`; that is a note only, whether the DLL
   can be used is decided from its contents.
+- When the video stands still for 30 draws or more (half a second), a
+  `problem:` line says so, and the line after it says where the decoder's
+  time went in the seconds before: reading the route file (through the game's
+  DLL, with the number of reads over 50 ms), decoding, storing frames,
+  waiting for the game to copy frames, seeking, and idle. Added 2026-12-04
+  after stalls of up to 2.5 s on the Keihin-Tōhoku line whose cause the log
+  could not show; the figures were checked in the offline test, the line
+  itself has not yet been seen in a live game. The sample line's read figure
+  is made up.
 - Lines starting with `problem:` report what went wrong.
 - Route file names are logged without their folder, and of the Proton path
   only the last component.

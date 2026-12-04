@@ -41,6 +41,22 @@ void decoder_stats(struct decoder *d, int *decoded, int *seeks, int *cached_lo, 
 /* Time the decoder thread spent reading, decoding and storing frames. */
 double decoder_busy_seconds(struct decoder *d);
 
+/* Where the decoder thread's time has gone since the route was opened, in
+ * seconds; each moment is counted under one heading only. Time under none of
+ * them was spent idle, with the window of frames full. */
+struct decoder_times
+{
+    double read;            /* waiting for the route file (through the game's own DLL) */
+    double decode;          /* unpacking and decoding */
+    double store;           /* copying decoded frames into the cache */
+    double lock;            /* waiting while the game copied a frame out */
+    double seek;            /* repositioning, without the reads it caused */
+    double longest_read;    /* the slowest single read */
+    int slow_reads;         /* reads that took over 50 ms */
+    int decoded;            /* frames decoded */
+};
+void decoder_get_times(struct decoder *d, struct decoder_times *t);
+
 /* Number of frames the decoder flagged as damaged; first few frame numbers. */
 int decoder_damaged(struct decoder *d, int *frames, int max);
 

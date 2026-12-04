@@ -129,6 +129,14 @@ int wmain(int argc, WCHAR **argv)
         decoder_wait_frame(d, 5000 + i, 5000);
     }
     printf("unpaced: 600 frames in %lu ms\n", GetTickCount() - t0);
+    {
+        /* Where the decoder's time went over the whole test. */
+        struct decoder_times t;
+        decoder_get_times(d, &t);
+        printf("decoder time: %d frames, %.2f s reading (%d reads over 50 ms, slowest %.0f ms), %.2f s decoding, "
+                "%.2f s storing, %.2f s waiting for the lock, %.2f s seeking\n",
+                t.decoded, t.read, t.slow_reads, t.longest_read * 1000.0, t.decode, t.store, t.lock, t.seek);
+    }
     decoder_close(d);
     orig_stream_close(s);
     return 0;

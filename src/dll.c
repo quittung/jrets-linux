@@ -51,6 +51,12 @@ static void release_textures(void);
 #define LEAD_INTERVAL_MS 100
 #define STALL_DRAWS 30             /* a run of draws without the wanted frame worth a line */
 #define STALL_LINES_MAX 20
+#define SNAPSHOT_INTERVAL_MS 1000  /* how often the decoder's time figures are noted while all is well */
+
+/* The decoder's time figures at one moment. A stall is reported against the
+ * older of the last two taken before it began, so the report also covers the
+ * second or two in which the frames kept ahead were being used up. */
+struct snapshot { DWORD at; struct decoder_times times; };
 
 static struct
 {
@@ -62,6 +68,8 @@ static struct
     int fault_told;                     /* the original crashing mid-route has been reported */
     int last_frame;
     DWORD last_status, last_detail, last_lead, jumped_at;
+    struct snapshot snap_old, snap_new, stall_base;
+    int snap_valid;
 } route;
 
 static void route_reset(void)
@@ -77,8 +85,10 @@ static void route_summary(int final)
     int decoded, seeks, lo, hi, damaged, damaged_frames[4] = {-1, -1, -1, -1};
     double busy, seconds;
     char lead[32], extra[96] = "";
+    struct decoder_times times;
 
     if (!decoder || !route.first_shown) return;
+    decoder_get_times(decoder, &times);
     decoder_stats(decoder, &decoded, &seeks, &lo, &hi);
     busy = decoder_busy_seconds(decoder);
     damaged = decoder_damaged(decoder, damaged_frames, 4);
@@ -87,9 +97,9 @@ static void route_summary(int final)
     else snprintf(lead, sizeof(lead), "%d frames", route.min_lead);
     if (damaged) snprintf(extra, sizeof(extra), ", %d DAMAGED frames (first at %d)", damaged, damaged_frames[0]);
 #define SUMMARY_FMT "%d draws in %.0f s, %d missing frames (longest run %d draws), smallest forward lead %s, " \
-        "%d seeks, %d frames decoded at %.1f ms each (%.0f frames/s while busy)%s"
+        "%d seeks, %d frames decoded at %.1f ms each (%.0f frames/s while busy), slowest file read %.0f ms%s"
 #define SUMMARY_ARGS route.draws, seconds, route.missing, route.longest_run, lead, seeks, decoded, \
-        decoded ? busy * 1000.0 / decoded : 0.0, busy > 0 ? decoded / busy : 0.0, extra
+        decoded ? busy * 1000.0 / decoded : 0.0, busy > 0 ? decoded / busy : 0.0, times.longest_read * 1000.0, extra
     if (final) mod_log_close("route closed: " SUMMARY_FMT, SUMMARY_ARGS);
     else mod_log_status("route so far: at frame %d, " SUMMARY_FMT, target, SUMMARY_ARGS);
 }
@@ -476,19 +486,45 @@ HRESULT SetSRV(ID3D11DeviceContext *ctx, int frame_a, int frame_b)
         else missing++;
     }
     route.missing += missing;
+    now = GetTickCount();
     if (missing)
     {
         if (++route.run > route.longest_run) route.longest_run = route.run;
+        if (route.run == 1) route.stall_base = route.snap_old;
     }
     else
     {
         if (route.run >= STALL_DRAWS && route.stall_lines < STALL_LINES_MAX)
         {
+            struct decoder_times t;
+            const struct decoder_times *b = &route.stall_base.times;
+            double window = (now - route.stall_base.at) / 1000.0, idle;
+
+            decoder_get_times(decoder, &t);
+            idle = window - (t.read - b->read) - (t.decode - b->decode) - (t.store - b->store)
+                    - (t.lock - b->lock) - (t.seek - b->seek);
             route.stall_lines++;
             mod_log("problem: video stood still for %d draws before frame %d (decoder was behind)%s",
                     route.run, frames[0], route.stall_lines == STALL_LINES_MAX ? "; not reporting further ones" : "");
+            /* What the decoder was held up by. Decoding runs on several
+             * threads; the time given is how long the decoder waited for them. */
+            if (route.snap_valid)
+                mod_log("in the %.1f s up to then the decoder got %d frames out and spent %.2f s reading the file "
+                        "(%d reads over 50 ms, slowest of the route so far %.0f ms), %.2f s decoding, %.2f s storing frames, "
+                        "%.2f s waiting for the game to copy frames, %.2f s seeking, %.2f s idle",
+                        window, t.decoded - b->decoded, t.read - b->read, t.slow_reads - b->slow_reads,
+                        t.longest_read * 1000.0, t.decode - b->decode, t.store - b->store, t.lock - b->lock,
+                        t.seek - b->seek, idle > 0 ? idle : 0.0);
         }
         route.run = 0;
+        if (!route.snap_valid || now - route.snap_new.at >= SNAPSHOT_INTERVAL_MS)
+        {
+            route.snap_old = route.snap_new;
+            route.snap_new.at = now;
+            decoder_get_times(decoder, &route.snap_new.times);
+            if (!route.snap_valid) route.snap_old = route.snap_new;
+            route.snap_valid = 1;
+        }
     }
     if (bound[0] && bound[1])
     {
@@ -503,7 +539,6 @@ HRESULT SetSRV(ID3D11DeviceContext *ctx, int frame_a, int frame_b)
             route.last_status = GetTickCount();
         }
     }
-    now = GetTickCount();
     if (now - route.last_lead >= LEAD_INTERVAL_MS)
     {
         /* How far the decoder is ahead, sampled while driving forward. Not

@@ -29,6 +29,9 @@
  * Less than WINDOW_TRAIL, so the frames passed meanwhile are still kept. */
 #define TURN_AFTER 4
 #define IO_BUFFER (256 * 1024)
+/* A read of the route file that takes this long is counted as slow; a normal
+ * one takes well under a millisecond. */
+#define SLOW_READ_MS 50
 
 struct slot { int frame; uint8_t *data; };
 
@@ -58,16 +61,42 @@ struct decoder
     int ring_size;
     int n_decoded, n_seeks, n_damaged;
     LONGLONG busy_ticks;          /* time spent reading, decoding and storing frames */
+    /* Where the decoder thread's time went, for the stall report. Each tick
+     * is counted once; reads are taken out of the call they happened in. */
+    LONGLONG read_ticks, decode_ticks, store_ticks, lock_ticks, seek_ticks, longest_read_ticks;
+    int n_slow_reads;
     int damaged[20];              /* first damaged frame numbers */
 };
 
 static char last_error[256];
 const char *decoder_error(void) { return last_error; }
 
+static LONGLONG ticks(void)
+{
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+
+static LONGLONG ticks_per_second(void)
+{
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart;
+}
+
+/* Only the thread that is decoding calls this (the opener, then the decoder
+ * thread), so the counters need no lock to write. */
 static int io_read(void *opaque, uint8_t *buf, int size)
 {
     struct decoder *d = opaque;
+    LONGLONG t0 = ticks(), dt;
     int n = orig_stream_read(d->stream, d->io_pos, buf, size);
+
+    dt = ticks() - t0;
+    d->read_ticks += dt;
+    if (dt > d->longest_read_ticks) d->longest_read_ticks = dt;
+    if (dt * 1000 > SLOW_READ_MS * ticks_per_second()) d->n_slow_reads++;
     if (n < 0) return AVERROR(EIO);
     if (n == 0) return AVERROR_EOF;
     d->io_pos += n;
@@ -156,7 +185,7 @@ static DWORD WINAPI decode_thread(void *arg)
 {
     struct decoder *d = arg;
     AVPacket *pkt = av_packet_alloc();
-    LARGE_INTEGER t0, t1;
+    LONGLONG t0, t1, t2, r0;
     AVFrame *frame = av_frame_alloc();
     int eof = 0, after_seek = 0;
 
@@ -180,9 +209,13 @@ static DWORD WINAPI decode_thread(void *arg)
         if (!after_seek && (d->next_out < 0 || need < d->next_out || need >= d->next_out + SEEK_IF_AHEAD))
         {
             LeaveCriticalSection(&d->cs);
+            t0 = ticks(); r0 = d->read_ticks;
             avcodec_flush_buffers(d->codec);
             av_seek_frame(d->fmt, d->video_index, frame_to_pts(d, need), AVSEEK_FLAG_BACKWARD);
+            t1 = ticks();
             EnterCriticalSection(&d->cs);
+            d->seek_ticks += (t1 - t0) - (d->read_ticks - r0);
+            d->lock_ticks += ticks() - t1;
             d->n_seeks++;
             d->next_out = need;         /* corrected by the first decoded frame */
             after_seek = 1;
@@ -196,7 +229,7 @@ static DWORD WINAPI decode_thread(void *arg)
         }
 
         LeaveCriticalSection(&d->cs);
-        QueryPerformanceCounter(&t0);
+        t0 = ticks(); r0 = d->read_ticks;
         ret = avcodec_receive_frame(d->codec, frame);
         if (ret == AVERROR(EAGAIN))
         {
@@ -207,20 +240,28 @@ static DWORD WINAPI decode_thread(void *arg)
                 av_packet_unref(pkt);
             }
             else avcodec_send_packet(d->codec, NULL);   /* drain */
-            QueryPerformanceCounter(&t1);
+            t1 = ticks();
             EnterCriticalSection(&d->cs);
-            d->busy_ticks += t1.QuadPart - t0.QuadPart;
+            d->busy_ticks += t1 - t0;
+            /* Unpacking the file counts as decoding; the reads inside it do not. */
+            d->decode_ticks += (t1 - t0) - (d->read_ticks - r0);
+            d->lock_ticks += ticks() - t1;
             continue;
         }
+        t1 = ticks();
         EnterCriticalSection(&d->cs);
+        t2 = ticks();
+        d->decode_ticks += t1 - t0;
+        d->lock_ticks += t2 - t1;
         if (ret < 0) { eof = 1; after_seek = 0; continue; }
 
         {
             int number = pts_to_frame(d, frame->best_effort_timestamp);
             /* Packed under the lock (about 1 ms); readers copy under it too. */
             store_frame(d, frame, number);
-            QueryPerformanceCounter(&t1);
-            d->busy_ticks += t1.QuadPart - t0.QuadPart;
+            t1 = ticks();
+            d->busy_ticks += t1 - t0;
+            d->store_ticks += t1 - t2;
             d->n_decoded++;
             /* Damaged input makes the decoder fill the gap from the previous
              * frame; count it so it shows in the log instead of on screen only. */
@@ -428,13 +469,26 @@ void decoder_stats(struct decoder *d, int *decoded, int *seeks, int *lo, int *hi
 
 double decoder_busy_seconds(struct decoder *d)
 {
-    LARGE_INTEGER freq;
     double seconds;
-    QueryPerformanceFrequency(&freq);
     EnterCriticalSection(&d->cs);
-    seconds = (double)d->busy_ticks / (double)freq.QuadPart;
+    seconds = (double)d->busy_ticks / (double)ticks_per_second();
     LeaveCriticalSection(&d->cs);
     return seconds;
+}
+
+void decoder_get_times(struct decoder *d, struct decoder_times *t)
+{
+    double per_tick = 1.0 / (double)ticks_per_second();
+    EnterCriticalSection(&d->cs);
+    t->read = d->read_ticks * per_tick;
+    t->decode = d->decode_ticks * per_tick;
+    t->store = d->store_ticks * per_tick;
+    t->lock = d->lock_ticks * per_tick;
+    t->seek = d->seek_ticks * per_tick;
+    t->longest_read = d->longest_read_ticks * per_tick;
+    t->slow_reads = d->n_slow_reads;
+    t->decoded = d->n_decoded;
+    LeaveCriticalSection(&d->cs);
 }
 
 int decoder_damaged(struct decoder *d, int *frames, int max)
