@@ -11,5 +11,4 @@ mkdir -p "out/$name"
 cp out/TrainSimMovieMF.dll install.sh README.md LICENSE THIRD_PARTY.md "out/$name/"
 cp third_party/ffmpeg/COPYING.LGPLv2.1 "out/$name/"
 (cd out && zip -qr "$name.zip" "$name")
-(cd out && sha256sum "$name.zip" > "$name.zip.sha256")
 echo "out/$name.zip"

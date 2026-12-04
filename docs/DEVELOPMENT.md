@@ -67,8 +67,8 @@ panel gives up after 20 s instead of 300 s, to see that state.
 1. Run both tests ([TESTING.md](TESTING.md)).
 2. Tag: `git tag v0.1.0 && git push origin v0.1.0`.
 3. The workflow builds FFmpeg and the DLL from the tag, runs
-   `scripts/package.sh`, and attaches `jrets-linux-v0.1.0.zip` and its
-   checksum to a GitHub release. The release text is
+   `scripts/package.sh`, and attaches `jrets-linux-v0.1.0.zip` to a
+   GitHub release, which shows its SHA-256. The release text is
    `.github/release-notes.md` (the short install steps) followed by
    GitHub's generated changelog.
 
