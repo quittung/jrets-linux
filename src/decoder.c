@@ -91,7 +91,12 @@ static int io_read(void *opaque, uint8_t *buf, int size)
 {
     struct decoder *d = opaque;
     LONGLONG t0 = ticks(), dt;
-    int n = orig_stream_read(d->stream, d->io_pos, buf, size);
+    int n;
+
+    /* Reading ahead in the file follows the direction of travel. Read without
+     * the lock: a stale value only delays the turn by one read. */
+    orig_stream_set_direction(d->stream, d->direction);
+    n = orig_stream_read(d->stream, d->io_pos, buf, size);
 
     dt = ticks() - t0;
     d->read_ticks += dt;

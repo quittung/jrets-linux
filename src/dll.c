@@ -84,11 +84,15 @@ static void route_summary(int final)
 {
     int decoded, seeks, lo, hi, damaged, damaged_frames[4] = {-1, -1, -1, -1};
     double busy, seconds;
-    char lead[32], extra[96] = "";
+    char lead[32], extra[96] = "", disk[96];
     struct decoder_times times;
+    struct orig_stream_stats io;
 
     if (!decoder || !route.first_shown) return;
     decoder_get_times(decoder, &times);
+    orig_stream_get_stats(stream, &io);
+    snprintf(disk, sizeof(disk), ", slowest disk read %.0f ms%s", io.slowest_disk_read * 1000.0,
+            io.readahead ? "" : ", READ-AHEAD OFF after a failed read");
     decoder_stats(decoder, &decoded, &seeks, &lo, &hi);
     busy = decoder_busy_seconds(decoder);
     damaged = decoder_damaged(decoder, damaged_frames, 4);
@@ -97,9 +101,9 @@ static void route_summary(int final)
     else snprintf(lead, sizeof(lead), "%d frames", route.min_lead);
     if (damaged) snprintf(extra, sizeof(extra), ", %d DAMAGED frames (first at %d)", damaged, damaged_frames[0]);
 #define SUMMARY_FMT "%d draws in %.0f s, %d missing frames (longest run %d draws), smallest forward lead %s, " \
-        "%d seeks, %d frames decoded at %.1f ms each (%.0f frames/s while busy), slowest file read %.0f ms%s"
+        "%d seeks, %d frames decoded at %.1f ms each (%.0f frames/s while busy), longest wait for file data %.0f ms%s%s"
 #define SUMMARY_ARGS route.draws, seconds, route.missing, route.longest_run, lead, seeks, decoded, \
-        decoded ? busy * 1000.0 / decoded : 0.0, busy > 0 ? decoded / busy : 0.0, times.longest_read * 1000.0, extra
+        decoded ? busy * 1000.0 / decoded : 0.0, busy > 0 ? decoded / busy : 0.0, times.longest_read * 1000.0, disk, extra
     if (final) mod_log_close("route closed: " SUMMARY_FMT, SUMMARY_ARGS);
     else mod_log_status("route so far: at frame %d, " SUMMARY_FMT, target, SUMMARY_ARGS);
 }
@@ -509,8 +513,8 @@ HRESULT SetSRV(ID3D11DeviceContext *ctx, int frame_a, int frame_b)
             /* What the decoder was held up by. Decoding runs on several
              * threads; the time given is how long the decoder waited for them. */
             if (route.snap_valid)
-                mod_log("in the %.1f s up to then the decoder got %d frames out and spent %.2f s reading the file "
-                        "(%d reads over 50 ms, slowest of the route so far %.0f ms), %.2f s decoding, %.2f s storing frames, "
+                mod_log("in the %.1f s up to then the decoder got %d frames out and spent %.2f s waiting for file data "
+                        "(%d waits over 50 ms, longest of the route so far %.0f ms), %.2f s decoding, %.2f s storing frames, "
                         "%.2f s waiting for the game to copy frames, %.2f s seeking, %.2f s idle",
                         window, t.decoded - b->decoded, t.read - b->read, t.slow_reads - b->slow_reads,
                         t.longest_read * 1000.0, t.decode - b->decode, t.store - b->store, t.lock - b->lock,

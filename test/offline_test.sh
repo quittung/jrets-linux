@@ -55,6 +55,13 @@ check '^creeping with slips: [0-9] of 600'         "more than 9 draws missed a f
 # Standing with the position flickering must not turn the window round.
 check '^standing with flicker: 0 of 300 draws missing a frame; seeks=[0-2]$' \
                                                   "standing with a flickering position missed frames or kept seeking"
+# A disk that pauses for a second every few seconds must not reach the
+# picture (without reading ahead, about 60 draws miss; that line is printed
+# for comparison and not checked).
+check '^slow disk, reading ahead: [0-9] of 900'    "more than 9 draws missed a frame on a pausing disk"
+check '^slow disk at double speed, reading ahead: [0-9] of 900' "more than 9 draws missed a frame on a pausing disk at double speed"
+check '^slow disk in reverse, reading ahead: [0-9] of 600' "more than 9 draws missed a frame on a pausing disk in reverse"
+check '^file: .* reading ahead on$'                "reading ahead switched itself off"
 grep -q '^FAIL' "$log" && fail=1
 [[ $fail == 0 ]] && echo PASS || echo FAIL
 exit $fail

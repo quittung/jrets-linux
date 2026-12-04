@@ -58,7 +58,7 @@ game is heading.
 |---|---|
 | `src/dll.c` | The exported functions. `UpdateSamplePoolMediaSession` moves the decoder's target; `SetSRV` uploads the two frames into textures on the game's device and binds them |
 | `src/decoder.c` | FFmpeg (MP4 reader and H.264 decoder only) on a background thread. Keeps a window of decoded frames around the game's position: 48 ahead in the direction of travel, 8 behind. The direction turns only after the position has gone 4 frames back, so a standing train whose position flickers by a frame does not turn the window round. Seeks only when a needed frame is behind the decoder or far ahead. The cache holds the window plus the file's longest keyframe gap, so a seek backwards does not overwrite the frames on screen |
-| `src/orig_stream.c` | Loads the game's original DLL, builds its decrypting stream object, reads through it in 256 KiB chunks |
+| `src/orig_stream.c` | Loads the game's original DLL, builds its decrypting stream object, reads through it in 256 KiB chunks on a thread of its own, keeping about 8 s of the file read ahead in the direction of travel |
 | `src/startup.c` | The three start-up fixes |
 | `src/log.c` | The log |
 | `src/tests/` | Programs that exercise decryption and decoding without the game |
@@ -160,7 +160,7 @@ the last five kept. Times are seconds since the game process started.
     35.10  initial load took 34.1 s (last time 33.9 s)
     73.23  route 318_hachiko_..._enc.mp4: 1920x1080, 59.94 frames/s, 44673 frames, keyframes up to 30 apart, cache 96 frames
     73.60  route video on screen
-   138.24  route closed: 3726 draws in 65 s, 0 missing frames (longest run 0 draws), smallest forward lead 44 frames, 1 seeks, 2005 frames decoded at 1.1 ms each (895 frames/s while busy), slowest file read 14 ms
+   138.24  route closed: 3726 draws in 65 s, 0 missing frames (longest run 0 draws), smallest forward lead 44 frames, 1 seeks, 2005 frames decoded at 1.1 ms each (895 frames/s while busy), longest wait for file data 14 ms, slowest disk read 14 ms
    138.34  DLL keeping: 2033 unloads deferred, 3 released on a name clash, 82 released after idling, 2 still kept; at most 35 DLLs kept at once (1274 MB of address space)
 ```
 
@@ -174,15 +174,26 @@ the last five kept. Times are seconds since the game process started.
   and of the original DLL. For the original it says `known` or `not the
   version the mod was developed with`; that is a note only, whether the DLL
   can be used is decided from its contents.
+- "Slowest disk read" is the longest a single 256 KiB read of the route file
+  took; "longest wait for file data" is the longest the decoder was held up
+  by one. Reading ahead keeps the two apart: the disk may pause, the decoder
+  should not notice. Both figures in the sample line are made up.
 - When the video stands still for 30 draws or more (half a second), a
   `problem:` line says so, and the line after it says where the decoder's
-  time went in the seconds before: reading the route file (through the game's
-  DLL, with the number of reads over 50 ms), decoding, storing frames,
-  waiting for the game to copy frames, seeking, and idle. Added 2026-12-04
-  after stalls of up to 2.5 s on the Keihin-Tōhoku line whose cause the log
-  could not show; the figures were checked in the offline test, the line
-  itself has not yet been seen in a live game. The sample line's read figure
-  is made up.
+  time went in the seconds before: waiting for file data, decoding, storing
+  frames, waiting for the game to copy frames, seeking, and idle. Added
+  2026-12-04 and seen in a live game the same evening, on the Keihin-Tōhoku
+  line: the stalls were single reads of the route file taking 0.9 to 1.2 s
+  while Steam was writing a large download to the same disk; decoding took
+  0.06 s of the same 2.8 s.
+- Reading ahead (2026-12-04, after those stalls): 128 chunks, 32 MB, about
+  8 s of video at the recorded speed, ahead of the last read in the direction
+  of travel, and 16 chunks the other way. If a chunk nobody has asked for yet
+  cannot be read, reading ahead switches itself off for the route and the
+  summary line says so. Checked in the offline test with a disk made to pause
+  for 1 s about every 4 s: 36 to 42 of 900 draws missed a frame without
+  reading ahead, none with it, also at double speed and in reverse. Not yet
+  driven in a live game.
 - Lines starting with `problem:` report what went wrong.
 - Route file names are logged without their folder, and of the Proton path
   only the last component.

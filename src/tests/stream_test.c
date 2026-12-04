@@ -25,10 +25,15 @@ int wmain(int argc, WCHAR **argv)
     printf(memcmp(head + 4, "ftyp", 4) ? "FAIL: no ftyp box\n" : "OK: decrypted MP4 header\n");
     if (argc > 4 && !wcscmp(argv[4], L"break"))
     {
+        /* Far from anything read so far, so not already read ahead. Wait for
+         * the reading ahead at the start of the file to finish first, or
+         * the crash would hit a chunk nobody is waiting for. */
+        uint64_t away = orig_stream_size(s) / 2 / (256 * 1024) * (256 * 1024);
+        Sleep(1500);
         orig_stream_test_break(s);
-        n = orig_stream_read(s, 8 * 256 * 1024, mid, sizeof(mid));
+        n = orig_stream_read(s, away, mid, sizeof(mid));
         printf("after a forced crash: read=%d faulted=%d: %s\n", n, orig_stream_faulted(s), orig_stream_error());
-        n = orig_stream_read(s, 9 * 256 * 1024, mid, sizeof(mid));
+        n = orig_stream_read(s, away + 400 * 256 * 1024, mid, sizeof(mid));
         printf(n == -1 && orig_stream_faulted(s) ? "OK: crash survived, later reads refused\n" : "FAIL: crash guard\n");
     }
     orig_stream_close(s);

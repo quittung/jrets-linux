@@ -16,7 +16,7 @@ frames after far jumps, and plays 600 frames forwards and 300 backwards at the
 game's pace (up to 9 late frames each are accepted: both runs start right
 after a jump). Then it creeps forwards with a slip back now and then, and
 stands with the position flickering between two frames, as a train does at a
-platform; standing must miss no frame and cause at most 2 seeks. About 40 s. It finds a Proton's Wine and the game by itself;
+platform; standing must miss no frame and cause at most 2 seeks. Last, it plays on a disk made to pause for 1 s about every 4 s: forwards, at double speed and in reverse, at most 9 draws each may miss a frame (the same without reading ahead is printed for comparison). About 2 min. It finds a Proton's Wine and the game by itself;
 `WINE`, `GAME_DIR` and `MOVIE` override. Output goes to `test/runs/offline/`.
 
 ## Live drive test

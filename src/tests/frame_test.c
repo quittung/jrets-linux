@@ -29,6 +29,35 @@ static void dump(struct decoder *d, int frame, const WCHAR *dir)
     free(buf);
 }
 
+/* Play `draws` draws at the game's pace from `start`, `step` frames per
+ * draw, on a disk that pauses for a second about every four. Returns the
+ * number of draws whose frame was not ready. */
+static int play_on_slow_disk(struct decoder *d, struct orig_stream *s, int start, int draws, int step, int readahead)
+{
+    int i, missed = 0;
+    DWORD t0;
+
+    orig_stream_test_stall(s, 0, 0);
+    orig_stream_test_readahead(s, readahead);
+    decoder_set_target(d, start);
+    decoder_wait_frame(d, start, 10000);
+    Sleep(1500);    /* let the windows fill, as they have in steady travel */
+    t0 = GetTickCount();
+    /* The first two seconds are travel on a good disk and are not counted:
+     * going backwards, the windows have to turn round first. */
+    for (i = -120; i < draws; i++)
+    {
+        int f = start + (i + 120) * step;
+        if (i == 0) orig_stream_test_stall(s, 3000, 1000);
+        decoder_set_target(d, f);
+        while (GetTickCount() - t0 < (DWORD)((i + 120) * 1001 / 60)) Sleep(1);
+        if (!decoder_wait_frame(d, f, 0) && i >= 0) missed++;
+    }
+    orig_stream_test_stall(s, 0, 0);
+    orig_stream_test_readahead(s, 1);
+    return missed;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     struct orig_stream *s;
@@ -129,11 +158,26 @@ int wmain(int argc, WCHAR **argv)
         decoder_wait_frame(d, 5000 + i, 5000);
     }
     printf("unpaced: 600 frames in %lu ms\n", GetTickCount() - t0);
+    /* A disk that pauses for 1 s about every 4 s, as seen in a live game
+     * while Steam was writing to the same disk. Without reading ahead the
+     * 0.8 s of decoded frames kept ahead run out each time. */
+    printf("slow disk, not reading ahead: %d of 900 draws missing a frame\n", play_on_slow_disk(d, s, 24000, 900, 1, 0));
+    printf("slow disk, reading ahead: %d of 900 draws missing a frame\n", play_on_slow_disk(d, s, 30000, 900, 1, 1));
+    printf("slow disk at double speed, reading ahead: %d of 900 draws missing a frame\n",
+            play_on_slow_disk(d, s, 36000, 900, 2, 1));
+    printf("slow disk in reverse, reading ahead: %d of 600 draws missing a frame\n",
+            play_on_slow_disk(d, s, 43000, 600, -1, 1));
+    {
+        struct orig_stream_stats io;
+        orig_stream_get_stats(s, &io);
+        printf("file: %d chunks read, %d took over 50 ms, slowest %.0f ms, %d reads had to wait, reading ahead %s\n",
+                io.disk_reads, io.slow_disk_reads, io.slowest_disk_read * 1000.0, io.waits, io.readahead ? "on" : "OFF");
+    }
     {
         /* Where the decoder's time went over the whole test. */
         struct decoder_times t;
         decoder_get_times(d, &t);
-        printf("decoder time: %d frames, %.2f s reading (%d reads over 50 ms, slowest %.0f ms), %.2f s decoding, "
+        printf("decoder time: %d frames, %.2f s waiting for file data (%d waits over 50 ms, longest %.0f ms), %.2f s decoding, "
                 "%.2f s storing, %.2f s waiting for the lock, %.2f s seeking\n",
                 t.decoded, t.read, t.slow_reads, t.longest_read * 1000.0, t.decode, t.store, t.lock, t.seek);
     }

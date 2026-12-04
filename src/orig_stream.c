@@ -17,9 +17,20 @@
 
 /* The route files are encrypted in independent 256 KiB chunks and the
  * original decrypts each Read as one pass, so a read must start on a chunk
- * boundary and stay inside the chunk. All reads go through this cache. */
+ * boundary and stay inside the chunk. All reads go through this cache.
+ *
+ * One thread per stream fetches chunks, and it alone calls into the
+ * original. It keeps the chunks ahead of the last read position fetched, in
+ * the direction of travel, so that a disk that pauses for a second or two
+ * (seen 2026-12-04: single reads of 0.9 s while Steam wrote to the same
+ * disk) does not hold the decoder up. The route files hold about 4 MB per
+ * second of video, so 128 chunks ahead are about 8 s at the recorded speed. */
 #define CHUNK (256 * 1024)
-#define CACHE_CHUNKS 16
+#define AHEAD_CHUNKS 128
+#define BEHIND_CHUNKS 16
+#define CACHE_CHUNKS (AHEAD_CHUNKS + BEHIND_CHUNKS + 16)
+#define NO_CHUNK (~0ull)
+#define SLOW_READ_MS 50
 
 /* Layout of DX11VideoSampler::ByteStream2 as built inline by the original's
  * movie loader (0x70 bytes). */
@@ -44,11 +55,22 @@ typedef HRESULT (WINAPI *fn_read)(void *self, BYTE *dst, ULONG size, ULONG *read
 struct orig_stream
 {
     struct bytestream2 *obj;
-    CRITICAL_SECTION lock;
-    uint64_t size;
-    struct { uint64_t index; int len; uint32_t stamp; uint8_t *data; } cache[CACHE_CHUNKS];
-    uint32_t clock;
+    CRITICAL_SECTION lock;       /* everything below; never held during a disk read */
+    CONDITION_VARIABLE work;     /* fetch thread: position, direction or demand changed */
+    CONDITION_VARIABLE ready;    /* readers: a chunk arrived or a fetch failed */
+    HANDLE thread;
+    int running;
+    uint64_t size, n_chunks;
+    struct { uint64_t index; int len; uint8_t *data; } cache[CACHE_CHUNKS];
+    uint64_t pos;                /* chunk of the latest read */
+    uint64_t demand;             /* chunk a reader is waiting for, or NO_CHUNK */
+    uint64_t failed;             /* chunk the original would not read, or NO_CHUNK */
+    int direction;               /* +1 forward, -1 backward */
+    int readahead;               /* 0 = fetch only what is asked for */
     int faulted;                 /* the original crashed in a read: never call it again */
+    struct orig_stream_stats stats;
+    LONGLONG slowest_ticks;
+    DWORD test_stall_every, test_stall_ms, test_last_stall;
 };
 
 static char last_error[256];
@@ -194,8 +216,8 @@ static int find_reader(HMODULE mod, void ***bytestream, void ***callback, const 
 
 /* If the original faults while we are inside one of its methods, execution
  * is put back to where the guard was armed and the call counts as failed.
- * One guarded call at a time (reads are serialised per stream, and the game
- * has one route open at a time). */
+ * One guarded call at a time (only a stream's fetch thread calls the
+ * original, and the game has one route open at a time). */
 static struct
 {
     CONTEXT at_arm;
@@ -249,6 +271,145 @@ static __attribute__((noinline)) int guarded_read(struct bytestream2 *obj, uint6
 }
 
 /* ---- the stream ----------------------------------------------------------- */
+
+/* All of these are called with the lock held. */
+
+static int find_chunk(struct orig_stream *s, uint64_t index)
+{
+    int i;
+    for (i = 0; i < CACHE_CHUNKS; i++) if (s->cache[i].index == index) return i;
+    return -1;
+}
+
+/* The chunks worth keeping around position `pos`: far in the direction of
+ * travel, a little the other way. */
+static void window(struct orig_stream *s, uint64_t *lo, uint64_t *hi)
+{
+    uint64_t back = s->direction >= 0 ? BEHIND_CHUNKS : AHEAD_CHUNKS;
+    uint64_t fwd = s->direction >= 0 ? AHEAD_CHUNKS : BEHIND_CHUNKS;
+    *lo = s->pos > back ? s->pos - back : 0;
+    *hi = s->pos + fwd < s->n_chunks ? s->pos + fwd : s->n_chunks - 1;
+}
+
+/* The chunk to fetch next: one a reader is waiting for, else the missing one
+ * nearest to the position, looking first in the direction of travel.
+ * NO_CHUNK if there is nothing to do. */
+static uint64_t next_wanted(struct orig_stream *s)
+{
+    uint64_t lo, hi, i;
+
+    if (s->demand != NO_CHUNK)
+    {
+        if (find_chunk(s, s->demand) < 0) return s->demand;
+        s->demand = NO_CHUNK;
+    }
+    if (!s->readahead || !s->n_chunks) return NO_CHUNK;
+    window(s, &lo, &hi);
+    if (s->direction >= 0)
+    {
+        for (i = s->pos; i <= hi; i++) if (find_chunk(s, i) < 0) return i;
+        for (i = s->pos; i-- > lo; ) if (find_chunk(s, i) < 0) return i;
+    }
+    else
+    {
+        for (i = s->pos + 1; i-- > lo; ) if (find_chunk(s, i) < 0) return i;
+        for (i = s->pos + 1; i <= hi; i++) if (find_chunk(s, i) < 0) return i;
+    }
+    return NO_CHUNK;
+}
+
+/* The slot to put a new chunk in: an empty one, else the one holding the
+ * chunk furthest from the position, those outside the window first. The cache
+ * is larger than the window, so a chunk inside it is given up only when the
+ * position has just moved. */
+static int pick_slot(struct orig_stream *s)
+{
+    uint64_t lo, hi, best_score = 0;
+    int i, best = 0;
+
+    window(s, &lo, &hi);
+    for (i = 0; i < CACHE_CHUNKS; i++)
+    {
+        uint64_t index = s->cache[i].index, score;
+        if (index == NO_CHUNK) return i;
+        score = index > s->pos ? index - s->pos : s->pos - index;
+        if (index < lo || index > hi) score += 1ull << 40;
+        if (score >= best_score) { best_score = score; best = i; }
+    }
+    return best;
+}
+
+static DWORD WINAPI fetch_thread(void *arg)
+{
+    struct orig_stream *s = arg;
+    LARGE_INTEGER freq, t0, t1;
+
+    QueryPerformanceFrequency(&freq);
+    EnterCriticalSection(&s->lock);
+    while (s->running)
+    {
+        uint64_t index = s->faulted ? NO_CHUNK : next_wanted(s), off;
+        ULONG got = 0, want;
+        uint8_t *data;
+        int slot, ret;
+        DWORD stall;
+
+        if (index == NO_CHUNK)
+        {
+            SleepConditionVariableCS(&s->work, &s->lock, 200);
+            continue;
+        }
+        slot = pick_slot(s);
+        if (!s->cache[slot].data) s->cache[slot].data = malloc(CHUNK);
+        data = s->cache[slot].data;
+        /* Nobody reads the slot while it is being filled: it holds no chunk. */
+        s->cache[slot].index = NO_CHUNK;
+        off = index * CHUNK;
+        want = (ULONG)(s->size - off < CHUNK ? s->size - off : CHUNK);
+        stall = s->test_stall_ms && GetTickCount() - s->test_last_stall >= s->test_stall_every ? s->test_stall_ms : 0;
+        LeaveCriticalSection(&s->lock);
+        QueryPerformanceCounter(&t0);
+        if (stall) Sleep(stall);
+        ret = data ? guarded_read(s->obj, off, data, want, &got) : -1;
+        QueryPerformanceCounter(&t1);
+        EnterCriticalSection(&s->lock);
+
+        if (stall) s->test_last_stall = GetTickCount();
+        s->stats.disk_reads++;
+        if (t1.QuadPart - t0.QuadPart > s->slowest_ticks) s->slowest_ticks = t1.QuadPart - t0.QuadPart;
+        if ((t1.QuadPart - t0.QuadPart) * 1000 > SLOW_READ_MS * freq.QuadPart) s->stats.slow_disk_reads++;
+        if (ret < 0)
+        {
+            if (ret == -2)
+            {
+                /* Whatever locks the original held are lost; it is not safe to enter again. */
+                s->faulted = 1;
+                snprintf(last_error, sizeof(last_error),
+                        "the original DLL crashed while reading the movie (exception %#lx at offset %llu)",
+                        guard.code, (unsigned long long)off);
+            }
+            else snprintf(last_error, sizeof(last_error), "the original DLL failed to read the movie at offset %llu",
+                    (unsigned long long)off);
+            if (s->demand == index)
+            {
+                s->failed = index;
+                s->demand = NO_CHUNK;
+            }
+            /* A chunk nobody asked for could not be read: stop reading ahead,
+             * and let the read that really needs it try again and report. */
+            else s->readahead = 0;
+        }
+        else
+        {
+            s->cache[slot].index = index;
+            s->cache[slot].len = got;
+            if (s->demand == index) s->demand = NO_CHUNK;
+        }
+        WakeAllConditionVariable(&s->ready);
+    }
+    LeaveCriticalSection(&s->lock);
+    return 0;
+}
 
 struct orig_stream *orig_stream_open(const WCHAR *orig_dll, const WCHAR *movie_path, int flag)
 {
@@ -316,48 +477,29 @@ struct orig_stream *orig_stream_open(const WCHAR *orig_dll, const WCHAR *movie_p
 
     s->obj = o;
     s->size = size.QuadPart;
+    s->n_chunks = (s->size + CHUNK - 1) / CHUNK;
     InitializeCriticalSection(&s->lock);
-    for (i = 0; i < CACHE_CHUNKS; i++) s->cache[i].index = ~0ull;
+    InitializeConditionVariable(&s->work);
+    InitializeConditionVariable(&s->ready);
+    for (i = 0; i < CACHE_CHUNKS; i++) s->cache[i].index = NO_CHUNK;
+    s->demand = s->failed = NO_CHUNK;
+    s->direction = 1;
+    s->readahead = 1;
+    s->stats.readahead = 1;
+    s->running = 1;
     last_error[0] = 0;
+    if (!(s->thread = CreateThread(NULL, 0, fetch_thread, s, 0, NULL)))
+    {
+        snprintf(last_error, sizeof(last_error), "cannot start the thread that reads the movie (error %lu)", GetLastError());
+        DeleteCriticalSection(&s->lock);
+        CloseHandle(file);
+        free(s);
+        return NULL;    /* o and mod stay, as after a successful open */
+    }
     return s;
 }
 
 uint64_t orig_stream_size(struct orig_stream *s) { return s->size; }
-
-/* Returns the cache slot holding chunk `index`, fetching it if needed. */
-static int load_chunk(struct orig_stream *s, uint64_t index)
-{
-    int i, victim = 0, ret;
-    ULONG got = 0, want;
-    uint64_t off = index * CHUNK;
-
-    if (s->faulted) return -1;
-
-    for (i = 0; i < CACHE_CHUNKS; i++)
-    {
-        if (s->cache[i].index == index) { s->cache[i].stamp = ++s->clock; return i; }
-        if (s->cache[i].stamp < s->cache[victim].stamp) victim = i;
-    }
-    if (!s->cache[victim].data && !(s->cache[victim].data = malloc(CHUNK))) return -1;
-    want = (ULONG)(s->size - off < CHUNK ? s->size - off : CHUNK);
-    if ((ret = guarded_read(s->obj, off, s->cache[victim].data, want, &got)) < 0)
-    {
-        s->cache[victim].index = ~0ull;
-        if (ret == -2)
-        {
-            /* Whatever locks the original held are lost; it is not safe to enter again. */
-            s->faulted = 1;
-            snprintf(last_error, sizeof(last_error),
-                    "the original DLL crashed while reading the movie (exception %#lx at offset %llu)",
-                    guard.code, (unsigned long long)off);
-        }
-        return -1;
-    }
-    s->cache[victim].index = index;
-    s->cache[victim].len = got;
-    s->cache[victim].stamp = ++s->clock;
-    return victim;
-}
 
 int orig_stream_read(struct orig_stream *s, uint64_t offset, uint8_t *dst, int size)
 {
@@ -368,10 +510,24 @@ int orig_stream_read(struct orig_stream *s, uint64_t offset, uint8_t *dst, int s
     EnterCriticalSection(&s->lock);
     while (done < size)
     {
-        uint64_t pos = offset + done;
-        int in_chunk = (int)(pos % CHUNK), slot, n;
+        uint64_t pos = offset + done, index = pos / CHUNK;
+        int in_chunk = (int)(pos % CHUNK), slot, n, waited = 0;
 
-        if ((slot = load_chunk(s, pos / CHUNK)) < 0) { done = done ? done : -1; break; }
+        if (s->pos != index)
+        {
+            s->pos = index;
+            WakeAllConditionVariable(&s->work);
+        }
+        while ((slot = find_chunk(s, index)) < 0)
+        {
+            if (s->faulted || !s->running) break;
+            if (s->failed == index) { s->failed = NO_CHUNK; break; }
+            if (!waited++) s->stats.waits++;
+            s->demand = index;
+            WakeAllConditionVariable(&s->work);
+            SleepConditionVariableCS(&s->ready, &s->lock, 100);
+        }
+        if (slot < 0) { done = done ? done : -1; break; }
         n = s->cache[slot].len - in_chunk;
         if (n <= 0) break;
         if (n > size - done) n = size - done;
@@ -382,14 +538,61 @@ int orig_stream_read(struct orig_stream *s, uint64_t offset, uint8_t *dst, int s
     return done;
 }
 
+void orig_stream_set_direction(struct orig_stream *s, int direction)
+{
+    direction = direction < 0 ? -1 : 1;
+    EnterCriticalSection(&s->lock);
+    if (s->direction != direction)
+    {
+        s->direction = direction;
+        WakeAllConditionVariable(&s->work);
+    }
+    LeaveCriticalSection(&s->lock);
+}
+
+void orig_stream_get_stats(struct orig_stream *s, struct orig_stream_stats *stats)
+{
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    EnterCriticalSection(&s->lock);
+    *stats = s->stats;
+    stats->slowest_disk_read = (double)s->slowest_ticks / (double)freq.QuadPart;
+    stats->readahead = s->readahead;
+    LeaveCriticalSection(&s->lock);
+}
+
 int orig_stream_faulted(struct orig_stream *s) { return s->faulted; }
 
 void orig_stream_test_break(struct orig_stream *s) { s->obj->vtbl_bytestream = (void **)8; }
+
+void orig_stream_test_stall(struct orig_stream *s, int every_ms, int stall_ms)
+{
+    EnterCriticalSection(&s->lock);
+    s->test_stall_every = every_ms;
+    s->test_stall_ms = stall_ms;
+    s->test_last_stall = GetTickCount();
+    LeaveCriticalSection(&s->lock);
+}
+
+void orig_stream_test_readahead(struct orig_stream *s, int on)
+{
+    EnterCriticalSection(&s->lock);
+    s->readahead = on;
+    WakeAllConditionVariable(&s->work);
+    LeaveCriticalSection(&s->lock);
+}
 
 void orig_stream_close(struct orig_stream *s)
 {
     int i;
     if (!s) return;
+    EnterCriticalSection(&s->lock);
+    s->running = 0;
+    WakeAllConditionVariable(&s->work);
+    WakeAllConditionVariable(&s->ready);
+    LeaveCriticalSection(&s->lock);
+    WaitForSingleObject(s->thread, INFINITE);
+    CloseHandle(s->thread);
     CloseHandle(s->obj->file);
     s->obj->file = NULL;
     for (i = 0; i < CACHE_CHUNKS; i++) free(s->cache[i].data);

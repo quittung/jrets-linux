@@ -15,8 +15,24 @@ struct orig_stream;
  * reader is not one we know how to drive. */
 struct orig_stream *orig_stream_open(const WCHAR *orig_dll, const WCHAR *movie_path, int flag);
 uint64_t orig_stream_size(struct orig_stream *s);
-/* Read decrypted bytes at any offset/size. Returns bytes read, or -1. */
+/* Read decrypted bytes at any offset/size. Returns bytes read, or -1. The
+ * file is read ahead of the latest read position on a thread of the stream's
+ * own, so in steady travel this copies from memory and does not wait for the
+ * disk. */
 int orig_stream_read(struct orig_stream *s, uint64_t offset, uint8_t *dst, int size);
+/* Which way the reads are moving through the file: +1 towards the end, -1
+ * towards the start. Reading ahead follows it. */
+void orig_stream_set_direction(struct orig_stream *s, int direction);
+
+struct orig_stream_stats
+{
+    int disk_reads;             /* chunks read from the file */
+    int slow_disk_reads;        /* of those, the ones that took over 50 ms */
+    double slowest_disk_read;   /* seconds */
+    int waits;                  /* reads that had to wait for the disk */
+    int readahead;              /* 0 if reading ahead has been switched off */
+};
+void orig_stream_get_stats(struct orig_stream *s, struct orig_stream_stats *stats);
 void orig_stream_close(struct orig_stream *s);
 const char *orig_stream_error(void);
 /* True once the original has crashed inside a read; all later reads fail and
@@ -24,5 +40,9 @@ const char *orig_stream_error(void);
 int orig_stream_faulted(struct orig_stream *s);
 /* For tests: make the next read fault inside the guarded call. */
 void orig_stream_test_break(struct orig_stream *s);
+/* For tests: a disk that pauses for stall_ms about every every_ms; 0 = off. */
+void orig_stream_test_stall(struct orig_stream *s, int every_ms, int stall_ms);
+/* For tests: switch reading ahead off or on. */
+void orig_stream_test_readahead(struct orig_stream *s, int on);
 
 #endif
